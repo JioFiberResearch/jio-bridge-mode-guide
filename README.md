@@ -111,6 +111,9 @@ We must stop LAN Port 4 from joining the stock bridge `bdg2` at second zero.
 Edit `/flash/teamf1.cfg.ascii.network`:
 
 ```sh
+# Ensure the mandatory Split ASCII sentinel is present
+touch /flash/SPLIT_ASCII
+
 # Backup the file first
 cp /flash/teamf1.cfg.ascii.network /flash/teamf1.cfg.ascii.network.bak
 
@@ -118,7 +121,11 @@ cp /flash/teamf1.cfg.ascii.network /flash/teamf1.cfg.ascii.network.bak
 sed -i 's/fwdMap="1,2,3,4"/fwdMap="1,2,3"/' /flash/teamf1.cfg.ascii.network
 sed -i 's/untagMap="1,2,3,4"/untagMap="1,2,3"/' /flash/teamf1.cfg.ascii.network
 ```
+
 *Why this works:* On boot, `swMgr` reads this configuration and programs the MT7530 hardware switch register. The VLAN 1 port matrix changes from `0b11110` (ports 1–4) to `0b1110` (ports 1–3 only). Port 4 is **physically isolated** from the ONT’s internal `dnsmasq` from the very first clock cycle of boot.
+
+> [!WARNING]
+> Never deploy `/flash/teamf1.cfg.ascii.network` without `/flash/SPLIT_ASCII` or without the complete 5-file split set. Missing sentinels cause fatal parser crashes and trip the 30-second hardware watchdog into an uncatchable 22-second bootloop. See [Section 8](#8-deep-dive-teamf1-split-ascii-architecture--the-watchdog-invariant) for architectural details and recovery procedures.
 
 ---
 
@@ -391,7 +398,7 @@ ifconfig bdgpublic 192.168.30.1 netmask 255.255.255.0
 LD_LIBRARY_PATH=/pfrm2.0/lib:/lib:/usr/lib /pfrm2.0/bin/ifgroup -j -d bdgpublic -G 1
 
 # 8. (Optional) Start your own Dropbear or SSH server here if needed.
-# Setting up and maintaining persistent SSH access is the operator's responsibility.
+# Setting up and maintaining persistent SSH access is your responsibility.
 
 exit 0
 EOF
@@ -458,6 +465,115 @@ cat /proc/pon_phy/DDMI_check_8472
 | **IPv4 works, but IPv6 DHCP client stays in `searching` or never binds.** | `bridge-nf-call-ip6tables` sysctl is set to `1`, silently dropping bridged IPv6 frames. | Run `echo 0 > /proc/sys/net/bridge/bridge-nf-call-ip6tables` on ONT. |
 | **IPv6 default route flaps, 50% packet loss to external v6 hosts.** | Carrier Phantom RA polluting the routing table. | Ensure `/ipv6/settings set accept-router-advertisements=no` and add the ICMPv6 type 134 drop rule in `/ipv6/firewall/raw`. |
 | **Cannot reach ONT Web UI / SSH on `192.168.30.1` from PC.** | `bdgpublic` interface has not joined `xt_ifgroup` Group 1. | Run `LD_LIBRARY_PATH=/pfrm2.0/lib /pfrm2.0/bin/ifgroup -j -d bdgpublic -G 1` on ONT. Add `192.168.30.2/24` to MikroTik's `ether1`. |
+| **ONT enters an uncatchable ~22-second hardware watchdog bootloop after reboot.** | Missing `/flash/SPLIT_ASCII` sentinel file or `/flash/teamf1.cfg.ascii.network` deployed in isolation. `configInit` crashes in `logging.lua:863` and triggers a >50s CPU-stalling default import loop, starving `tcwdog` and tripping the 30-second `/dev/watchdog`. | Hold the physical pinhole reset button for 15s to perform a factory reset. If manually restoring `/flash`, copy the clean split templates from official paths `/pfrm2.0/etc/teamf1.cfg.defaults.ascii.*` and ensure `touch /flash/SPLIT_ASCII` is executed. |
+
+---
+
+## 8. Deep Dive: TeamF1 Split ASCII Flash Architecture & The Watchdog Invariant
+
+Understanding the internal configuration mechanics of the Jio ONT firmware is essential to avoid unrecoverable bootloops when modifying early boot behaviors.
+
+### 8.1 The TeamF1 Configuration Database Model
+
+The stock firmware uses TeamF1's embedded management stack (`swMgr`, `configInit`, `importConfig.lua`). Rather than reading configuration text files on the fly, the ONT maintains a dynamic SQLite database at `/tmp/system.db`.
+
+During system bootstrap, `/pfrm2.0/bin/configInit` imports text definitions stored on flash into `/tmp/system.db`. Switch VLAN configuration specifically resides in `/flash/teamf1.cfg.ascii.network`:
+
+```lua
+config.swMgr = {}
+config.swMgr["swVlanCfgParams"] = {}
+config.swMgr["swVlanCfgParams"][1] = {}
+config.swMgr["swVlanCfgParams"][1]["LogicalIfName"] = "IF2"
+config.swMgr["swVlanCfgParams"][1]["untagMap"] = "1,2,3,4"
+config.swMgr["swVlanCfgParams"][1]["fwdMap"] = "1,2,3,4"
+config.swMgr["swVlanCfgParams"][1]["interfaceName"] = "eth0"
+config.swMgr["swVlanCfgParams"][1]["vlanId"] = "1"
+config.swMgr["swVlanCfgParams"][1]["vlanName"] = "IF2"
+config.swMgr["swVlanCfgParams"][1]["_ROWID_"] = "1"
+config.swMgr["swVlanCfgParams"][1]["inSwitchOnly"] = "1"
+```
+
+When `fwdMap` and `untagMap` are set to `"1,2,3"`, `swMgr` programs the MediaTek switch ASIC to exclude physical Port 4 from VLAN 1. Because the ONT's internal `dnsmasq` binds exclusively to LAN interfaces on VLAN 1, Port 4 is isolated from second zero, completely eliminating the rogue `192.168.29.0/24` DHCP race.
+
+### 8.2 The Split ASCII Sentinel Gate (`/flash/SPLIT_ASCII`)
+
+The configuration importer `/pfrm2.0/bin/config.lua` contains an architectural fork between unified legacy configuration files and split component configuration files:
+
+```lua
+if not (util.fileExists("/flash/SPLIT_ASCII")) then
+    -- Unified legacy import mode: expects monolithic teamf1.cfg.ascii
+else
+    -- Component-split import mode: imports .system, .network, .security, .wireless
+end
+```
+
+The presence of the 0-byte file `/flash/SPLIT_ASCII` signals to the parser that configurations are divided into four component files:
+1. `teamf1.cfg.ascii.network`
+2. `teamf1.cfg.ascii.security`
+3. `teamf1.cfg.ascii.system`
+4. `teamf1.cfg.ascii.wireless`
+
+### 8.3 The 22-Second Watchdog Bootloop Failure Cascade
+
+If you deploy `/flash/teamf1.cfg.ascii.network` alone on `/flash` without `/flash/SPLIT_ASCII`, the following chain of failures occurs:
+
+1. **Parser Exception:** Because `/flash/SPLIT_ASCII` is absent, `configInit` invokes `importConfig.lua` assuming a legacy monolithic configuration. The parser expects logging and system database schemas, but `.network` contains only switch parameters. In `/usr/local/share/lua/5.1/teamf1lualib/logging.lua:863`, the parser throws an unhandled nil indexing exception:
+   ```text
+   /usr/local/share/lua/5.1/teamf1lualib/logging.lua:863: attempt to index local 'inputTable' (a nil value)
+   ```
+2. **Default Fallback Stall:** `importConfig.lua` exits with non-zero status `2`. `configInit` catches this error and falls back to executing four sequential default imports (`teamf1.cfg.defaults.ascii.{system,network,security,wireless}`).
+3. **CPU Starvation:** On the EcoNet EN7528 MIPS 1004Kc (900 MHz) processor, these sequential imports consume 100% CPU for over 50 seconds.
+4. **Hardware Watchdog Reset:** The hardware watchdog timer (`/dev/watchdog`) has a hard 30-second timeout serviced by `tcwdog`. Under sustained early-boot CPU starvation, `tcwdog` is unable to establish its scheduling loop. At **`t ≈ 22–24s`**, the hardware watchdog trips and reboots the SoC.
+5. **Permanent Loop:** Because `/flash/teamf1.cfg.ascii.network` persists across reboots, this failure repeats indefinitely every 22 seconds, preventing SSH, Telnet, or web management from starting.
+
+### 8.4 The First-Boot vs. Subsequent-Boot Asymmetry
+
+A hardware factory reset (holding the rear pinhole button for 15 seconds) clears `/flash/` completely. On first boot after reset:
+- `configInit` detects that `/flash/` is empty and runs `defaultConfApply()`.
+- `defaultConfApply()` creates `/flash/SPLIT_ASCII` and writes default split files.
+
+However, if you manually restore or touch only `teamf1.cfg.ascii.network` on `/flash`, `configInit` branches into `elif [ -s "$FLASH_CFG_ASCII_NETWORK" ]`, which **omits** `touch /flash/SPLIT_ASCII`. The system enters the bootloop on the next restart.
+
+### 8.5 Safe Deployment & Recovery Checklist
+
+To safely edit or restore TeamF1 configurations:
+
+1. **Maintain the Complete 5-File Set:** Always verify all 5 split files and the sentinel exist in `/flash/`:
+   ```sh
+   ls -la /flash/SPLIT_ASCII /flash/teamf1.cfg.ascii.*
+   ```
+   Ensure `/flash/SPLIT_ASCII` is touched if missing:
+   ```sh
+   [ -f /flash/SPLIT_ASCII ] || touch /flash/SPLIT_ASCII
+   ```
+
+2. **Official Firmware Template Paths (`/pfrm2.0/etc/teamf1.cfg.defaults.ascii.*`):**
+   The read-only rootfs contains the canonical factory default split templates:
+   - `/pfrm2.0/etc/teamf1.cfg.defaults.ascii.network`
+   - `/pfrm2.0/etc/teamf1.cfg.defaults.ascii.security`
+   - `/pfrm2.0/etc/teamf1.cfg.defaults.ascii.system`
+   - `/pfrm2.0/etc/teamf1.cfg.defaults.ascii.wireless`
+
+   If files on `/flash` are ever corrupted or missing after a factory reset, initialize the complete set directly from the official firmware templates:
+   ```sh
+   touch /flash/SPLIT_ASCII
+   for comp in network security system wireless; do
+       cp /pfrm2.0/etc/teamf1.cfg.defaults.ascii.$comp /flash/teamf1.cfg.ascii.$comp
+   done
+   ```
+   Then apply the Port 4 exclusion edit to `/flash/teamf1.cfg.ascii.network`:
+   ```sh
+   sed -i 's/fwdMap="1,2,3,4"/fwdMap="1,2,3"/' /flash/teamf1.cfg.ascii.network
+   sed -i 's/untagMap="1,2,3,4"/untagMap="1,2,3"/' /flash/teamf1.cfg.ascii.network
+   ```
+
+3. **RAM Dry-Run Syntax Verification:**
+   Before rebooting the ONT, verify that your modified configuration imports cleanly into a temporary database without errors:
+   ```sh
+   /pfrm2.0/bin/importConfig.lua /tmp/test_db.db /flash/teamf1.cfg.ascii.network /pfrm2.0/etc/teamf1.cfg.defaults.ascii.network /pfrm2.0/etc/rem.cfg.defaults.ascii n 1 1
+   echo "Import Exit Code: $?"  # Must return 0
+   rm -f /tmp/test_db.db
+   ```
 
 ---
 
