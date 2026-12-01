@@ -1,4 +1,4 @@
-# Demystifying True Layer-2 Bridge Mode on JioFiber ONTs (JCO4032) with MikroTik RouterOS v7
+## JioFiber JCO4032 True Layer-2 Bridge Mode Guide (on RouterOS)
 
 > [!CAUTION]
 > **Disclaimer — Educational & Research Purposes Only:**
@@ -26,11 +26,11 @@ Here is the exhaustive, deep-dive engineering guide on how the Jio GPON platform
 
 ---
 
-## 1. Anatomy of the Problem: Why Jio "Bridge Mode" Usually Fails
+### 1. Anatomy of the Problem: Why Jio "Bridge Mode" Usually Fails
 
 Before touching a terminal, you must understand the five hardware and kernel traps built into the JCO4032 (and sibling EcoNet EN7528 ONTs):
 
-### Trap 1: The "Half-Bridge" Firmware Illusion
+#### Trap 1: The "Half-Bridge" Firmware Illusion
 When you examine `/usr/script/wan_start_TF1.sh` and vendor scripts like `/pfrm2.0/bin/vlanUpdateBdg.sh`, the stock firmware actually has code to create a bridge interface:
 ```sh
 smuxctl add ipoe pon nas0_1 3 1015 0 0
@@ -41,21 +41,21 @@ However, the vendor stops halfway:
 2. It leaves the stock routed WAN (`nas0_0` on `bdg1`) active. `nas0_0` stays bound to the PON and **swallows downstream unicast packets**.
 3. It sets `nas0_1`'s MAC to the ONT’s real WAN MAC (`cat /var/wanMac`). When your downstream router clones that same MAC, the Linux kernel bridge (`br_input.c`) detects incoming frames matching a local bridge port, marks them `is_local = 1`, and passes them to the ONT's local CPU instead of forwarding them down LAN Port 4!
 
-### Trap 2: The Two-Sided DHCP Race
+#### Trap 2: The Two-Sided DHCP Race
 By default, the ONT switch initialization script `/pfrm2.0/bin/vlanUpdate.sh` configures switch VLAN 1 with `fwdMap = "1,2,3,4"` at second zero. The ONT’s internal `dnsmasq` listens on `0.0.0.0:67`. When both devices boot up, the ONT answers your router's DHCPDISCOVER with a `192.168.29.x` lease before the carrier's BNG can answer on the WAN.
 
-### Trap 3: The IPv6 Black Hole (`bridge-nf-call-ip6tables`)
+#### Trap 3: The IPv6 Black Hole (`bridge-nf-call-ip6tables`)
 On stock Jio firmware, the kernel has `/proc/sys/net/bridge/bridge-nf-call-ip6tables` set to `1` with `ip6table_filter` loaded. Every bridged IPv6 frame is diverted into the kernel's `ip6tables` netfilter hook—where `/pfrm2.0/bin/ip6tables` lacks `XTABLES_LIBDIR` in the default boot environment and stock rules do not permit bridged forwarding. As a result, **every single bridged IPv6 frame is silently dropped in the kernel**.
 
-### Trap 4: The Phantom Router Advertisement
+#### Trap 4: The Phantom Router Advertisement
 The carrier network emits two Router Advertisements (RAs): one from the legitimate BNG and a "phantom" RA from an intermediate node. Furthermore, both advertise an invalid link MTU of `9202`. If your router blindly accepts RAs, it installs two default routes, flapping between them and black-holing 50% of IPv6 outbound traffic.
 
-### Trap 5: Embedded Spyware (Allot HomeSecure / CyberIoT)
+#### Trap 5: Embedded Spyware (Allot HomeSecure / CyberIoT)
 The ONT firmware ships with a carrier-side agent (`/pfrm2.0/bin/cyberiot_init.sh` and `/usr/bin/nget2`) triggered by `/tmp/AllotEnable`. If enabled by the ACS, it attempts to scan and enumerate LAN devices. We disarm its launchers and storage cleanly in RAM at every boot and disable its persistent flag in `/flash/teamf1.cfg.ascii.system`.
 
 ---
 
-## 2. Prerequisites & Architecture
+### 2. Prerequisites & Architecture
 
 ```
                        ┌────────────────────────────────────────────────────────┐
@@ -95,7 +95,7 @@ The ONT firmware ships with a carrier-side agent (`/pfrm2.0/bin/cyberiot_init.sh
 
 ---
 
-## 3. Step-by-Step ONT Configuration (By Hand)
+### 3. Step-by-Step ONT Configuration (By Hand)
 
 > [!IMPORTANT]
 > **Physical connection requirement:** Plug your computer into **LAN Ports 1, 2, or 3** (or connect via the ONT's default Wi-Fi).
@@ -103,7 +103,7 @@ The ONT firmware ships with a carrier-side agent (`/pfrm2.0/bin/cyberiot_init.sh
 > When Port 4 is converted to bridge mode in Step 3.4, its connection to the stock management bridge is cut. If you run these steps through Port 4, your shell terminates mid-configuration and leaves the bridge incomplete.
 
 Log into your ONT via Telnet/SSH as `root` (default LAN address `192.168.29.1`).
-### Step 3.1: Read and Record Your ONT's Real WAN MAC
+#### Step 3.1: Read and Record Your ONT's Real WAN MAC
 Run this command and save the output. Note that `/var/wanMac` stores lowercase hex (`aa:bb:cc:dd:ee:ff`), whereas MikroTik DHCP Option 60 requires **uppercase** `AA:BB:CC:DD:EE:FF`:
 
 ```sh
@@ -113,7 +113,7 @@ tr 'a-z' 'A-Z' < /var/wanMac
 
 ---
 
-### Step 3.2: Eliminate the Boot-Time DHCP Race Permanently
+#### Step 3.2: Eliminate the Boot-Time DHCP Race Permanently
 We must stop LAN Port 4 from joining the stock bridge `bdg2` at second zero.
 Edit `/flash/teamf1.cfg.ascii.network`:
 
@@ -143,7 +143,7 @@ LD_LIBRARY_PATH=/pfrm2.0/lib:/lib:/usr/lib /pfrm2.0/bin/lua -e 'config={}; dofil
 
 ---
 
-### Step 3.3: Tear Down the Stock Routed WAN
+#### Step 3.3: Tear Down the Stock Routed WAN
 If `nas0_0` is running, your bridge will fail. Kill the stock DHCP client, strip the IP, and destroy the sub-interface:
 
 ```sh
@@ -156,7 +156,7 @@ ifconfig nas0_0 down
 
 ---
 
-### Step 3.4: Carve the Bridge WAN Interface & Program Switch PVID
+#### Step 3.4: Carve the Bridge WAN Interface & Program Switch PVID
 Now create the bridged WAN interface on VLAN 1015 and enslave it to `bdgpublic`:
 
 ```sh
@@ -170,7 +170,7 @@ Now create the bridged WAN interface on VLAN 1015 and enslave it to `bdgpublic`:
 
 ---
 
-### Step 3.5: The Dummy MAC Assignment (Kernel Unicast Fix)
+#### Step 3.5: The Dummy MAC Assignment (Kernel Unicast Fix)
 This is where 99% of DIY bridge attempts fail. When your MikroTik clones the ONT's WAN MAC, you must assign **Locally Administered Addresses (LAAs)** to the ONT's local bridge interfaces:
 
 ```sh
@@ -199,7 +199,7 @@ ebtables -t filter -A INPUT -i eth0.4.1015 -p IPv4 --ip-proto 17 --ip-dport 67 -
 
 ---
 
-### Step 3.6: Unlock Native IPv6 Passthrough
+#### Step 3.6: Unlock Native IPv6 Passthrough
 Fix the vendor's broken netfilter sysctl:
 
 ```sh
@@ -209,7 +209,7 @@ echo 0 > /proc/sys/net/bridge/bridge-nf-call-ip6tables
 
 ---
 
-### Step 3.7: Configure In-Band Single-Cable Management (Optional)
+#### Step 3.7: Configure In-Band Single-Cable Management (Optional)
 Before running this step, decide how you want to manage the ONT once Port 4 is in bridge mode:
 
 - **Enable this step (plus Step 4.4) if:** You want to reach the ONT Web UI (`http://192.168.30.1`) or SSH directly from your LAN over the single WAN patch cable without touching extra ports or cables.
@@ -229,7 +229,7 @@ LD_LIBRARY_PATH=/pfrm2.0/lib:/lib:/usr/lib /pfrm2.0/bin/ifgroup -j -d bdgpublic 
 
 ---
 
-### Step 3.8: Neutralize Allot HomeSecure / CyberIoT (Optional, Recommended)
+#### Step 3.8: Neutralize Allot HomeSecure / CyberIoT (Optional, Recommended)
 Layer-2 bridging works without this step, but disabling the surveillance agent is strongly recommended. Disarm the surveillance binary in memory, terminate any already-running agents, and persist the vendor disable flag:
 
 ```sh
@@ -253,7 +253,7 @@ LD_LIBRARY_PATH=/pfrm2.0/lib:/lib:/usr/lib /pfrm2.0/bin/lua -e 'config={}; dofil
 
 ---
 
-## 4. MikroTik RouterOS v7 Configuration
+### 4. MikroTik RouterOS v7 Configuration
 
 Connect an Ethernet patch cable from **LAN Port 4 of the JCO4032** to **`ether1`** of your MikroTik.
 
@@ -261,7 +261,7 @@ Open RouterOS terminal. In the commands below, replace:
 - `AA:BB:CC:DD:EE:FF` with your ONT's real WAN MAC (with colons).
 - `aabbccddeeff` with your ONT's real WAN MAC in lowercase with no colons.
 
-### Step 4.1: Clone the ONT WAN MAC Address
+#### Step 4.1: Clone the ONT WAN MAC Address
 
 ```routeros
 /interface/ethernet/set [find name=ether1] mac-address=AA:BB:CC:DD:EE:FF
@@ -269,7 +269,7 @@ Open RouterOS terminal. In the commands below, replace:
 
 ---
 
-### Step 4.2: IPv4 DHCP Client (Option 60 & 61)
+#### Step 4.2: IPv4 DHCP Client (Option 60 & 61)
 Jio's BNG strictly enforces DHCP Option 60 (`vendor-class-identifier`) matching the ASCII representation of the ONT's WAN MAC, and Option 61 (`client-identifier`) matching the binary MAC with hardware type `0x01`.
 
 RouterOS has a built-in default option named `clientid` for Option 61 (which automatically formats `0x01` + `ether1`'s MAC). You only need to define Option 60:
@@ -295,7 +295,7 @@ RouterOS has a built-in default option named `clientid` for Option 61 (which aut
 
 ---
 
-### Step 4.3: IPv6 Native Dual-Stack (DHCPv6-PD & Custom DUID)
+#### Step 4.3: IPv6 Native Dual-Stack (DHCPv6-PD & Custom DUID)
 Jio binds IPv6 prefix delegation to the **ONT's DUID-LL** (Type 3: `00:03:00:01` + ONT MAC).
 
 ```routeros
@@ -325,7 +325,7 @@ Jio binds IPv6 prefix delegation to the **ONT's DUID-LL** (Type 3: `00:03:00:01`
 
 ---
 
-### Step 4.4: In-Band ONT Management from LAN (Optional)
+#### Step 4.4: In-Band ONT Management from LAN (Optional)
 Only needed if you configured `192.168.30.1` on `bdgpublic` in Step 3.7. To access the ONT's status page (`192.168.30.1`) directly from your desktop or phone without changing cables:
 
 ```routeros
@@ -341,7 +341,7 @@ Now, simply open `http://192.168.30.1` in your browser from any PC on your home 
 
 ---
 
-### Step 4.5: Immediate IPv6 Resolicit Script (Optional — State-Latched Event Hook)
+#### Step 4.5: Immediate IPv6 Resolicit Script (Optional — State-Latched Event Hook)
 This is a latency optimization—without it, IPv6 still binds automatically after reboot, but takes longer. When the ONT boots up, IPv4 often binds before the optical GPON link transitions to O5 (Operation State). Under RFC 8415 rules, a DHCPv6 client that receives no reply on its initial Solicit applies exponential backoff: 1s, 2s, 4s, 8s... up to `MAX_SOL_TIMEOUT` (120s), adding a ~134-second delay before IPv6 binds.
 
 To eliminate this delay without running CPU-wasting periodic schedulers, add this event-driven lease script to the IPv4 DHCP client. It uses a global state latch (`:global jioV6Solicited`) to ensure it executes **strictly once per link-up** and never fires on regular DHCPv4 T1 renewal events:
@@ -378,7 +378,7 @@ Paste it onto your MikroTik terminal as a single escaped command:
 
 ---
 
-## 5. Making Bridge Mode Persistent Across ONT Reboots
+### 5. Making Bridge Mode Persistent Across ONT Reboots
 
 > [!CAUTION]
 > **Root Access Persistence & Stock Hook Trade-offs:**
@@ -475,11 +475,11 @@ chmod 755 /flash2/pfrm2.0/etc/voipInit
 
 ---
 
-## 6. Verification Checklist
+### 6. Verification Checklist
 
 Once configured, verify every layer of the stack:
 
-### On the ONT:
+#### On the ONT:
 ```sh
 # Verify bridge membership:
 brctl show bdgpublic
@@ -504,7 +504,7 @@ mount | grep -E 'cyber|HomeSecure'
 ebtables -t filter -L INPUT
 ```
 
-### On the MikroTik:
+#### On the MikroTik:
 ![MikroTik RouterOS v7 DHCP and DHCPv6-PD Bound Status](image.jpg)
 
 ```routeros
@@ -528,7 +528,7 @@ ebtables -t filter -L INPUT
 
 ---
 
-## 7. Diagnostic Troubleshooting Guide
+### 7. Diagnostic Troubleshooting Guide
 
 | Symptom | Underlying Root Cause | Exact Remedy |
 |---|---|---|
@@ -541,11 +541,11 @@ ebtables -t filter -L INPUT
 
 ---
 
-## 8. Deep Dive: TeamF1 Split ASCII Flash Architecture & The Watchdog Invariant
+### 8. Deep Dive: TeamF1 Split ASCII Flash Architecture & The Watchdog Invariant
 
 Understanding the internal configuration mechanics of the Jio ONT firmware is essential to avoid unrecoverable bootloops when modifying early boot behaviors.
 
-### 8.1 The TeamF1 Configuration Database Model
+#### 8.1 The TeamF1 Configuration Database Model
 
 The stock firmware uses TeamF1's embedded management stack (`swMgr`, `/pfrm2.0/etc/configInit`, `importConfig.lua`). Rather than reading configuration text files on the fly, the ONT maintains a dynamic SQLite database at `/tmp/system.db`.
 
@@ -567,7 +567,7 @@ config.swMgr["swVlanCfgParams"][1]["inSwitchOnly"] = "1"
 
 When `fwdMap` and `untagMap` are set to `"1,2,3"`, `swMgr` programs the MediaTek switch ASIC to exclude physical Port 4 from VLAN 1. Because the ONT's internal `dnsmasq` binds exclusively to LAN interfaces on VLAN 1, Port 4 is isolated from second zero, completely eliminating the rogue `192.168.29.0/24` DHCP race.
 
-### 8.2 The Split ASCII Sentinel Gate (`/flash/SPLIT_ASCII`)
+#### 8.2 The Split ASCII Sentinel Gate (`/flash/SPLIT_ASCII`)
 
 The configuration importer library `/pfrm2.0/share/lua/5.1/teamf1lualib/config.lua` (invoked by `importConfig.lua`) contains an architectural fork between unified legacy configuration files and split component configuration files:
 
@@ -585,7 +585,7 @@ The presence of the 0-byte file `/flash/SPLIT_ASCII` signals to the parser that 
 3. `teamf1.cfg.ascii.system`
 4. `teamf1.cfg.ascii.wireless`
 
-### 8.3 The 22-Second Watchdog Bootloop Failure Cascade
+#### 8.3 The 22-Second Watchdog Bootloop Failure Cascade
 
 If you deploy `/flash/teamf1.cfg.ascii.network` alone on `/flash` without `/flash/SPLIT_ASCII`, the following chain of failures occurs:
 
@@ -598,7 +598,7 @@ If you deploy `/flash/teamf1.cfg.ascii.network` alone on `/flash` without `/flas
 4. **Hardware Watchdog Reset:** The hardware watchdog timer (`/dev/watchdog`) has a hard 30-second timeout serviced by `tcwdog`. Under sustained early-boot CPU starvation, `tcwdog` is unable to establish its scheduling loop. At **`t ≈ 22–24s`**, the hardware watchdog trips and reboots the SoC.
 5. **Permanent Loop:** Because `/flash/teamf1.cfg.ascii.network` persists across reboots, this failure repeats indefinitely every 22 seconds, preventing SSH, Telnet, or web management from starting.
 
-### 8.4 The First-Boot vs. Subsequent-Boot Asymmetry
+#### 8.4 The First-Boot vs. Subsequent-Boot Asymmetry
 
 A hardware factory reset (holding the rear pinhole button for 15 seconds) clears `/flash/` completely. On first boot after reset:
 - `configInit` detects that `/flash/` is empty and runs `defaultConfApply()`.
@@ -606,7 +606,7 @@ A hardware factory reset (holding the rear pinhole button for 15 seconds) clears
 
 However, if you manually restore or deploy only `/flash/teamf1.cfg.ascii.network`, `configInit` branches into `elif [ -e $FLASH_CFG_ASCII_SYSTEM ] || ... || [ -e $FLASH_CFG_ASCII_NETWORK ]`, which **omits** `touch /flash/SPLIT_ASCII`. The system enters the bootloop on the next restart.
 
-### 8.5 Safe Deployment & Recovery Checklist
+#### 8.5 Safe Deployment & Recovery Checklist
 
 To safely edit or restore TeamF1 configurations:
 
@@ -647,7 +647,7 @@ To safely edit or restore TeamF1 configurations:
 
 ---
 
-## Final Words
+### Final Words
 
 By understanding the hardware switch ASIC (MT7530), kernel bridge packet filtering rules, and carrier DHCP requirements, you completely decouple your core network routing from the ISP's locked-down CPE.
 
