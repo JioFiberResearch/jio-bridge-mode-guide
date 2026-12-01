@@ -203,7 +203,13 @@ echo 0 > /proc/sys/net/bridge/bridge-nf-call-ip6tables
 ---
 
 ### Step 3.7: Configure In-Band Single-Cable Management (Optional)
-Skip Steps 3.7 and 4.4 if you prefer managing the ONT strictly over LAN Ports 1–3 (`192.168.29.1`). Otherwise, you don't need a second cable plugged into LAN Ports 1–3 to manage the ONT—you can talk to it over the carrier cable:
+Before running this step, decide how you want to manage the ONT once Port 4 is in bridge mode:
+
+- **Enable this step (plus Step 4.4) if:** You want to reach the ONT Web UI (`http://192.168.30.1`) or SSH directly from your LAN over the single WAN patch cable without touching extra ports or cables.
+- **Skip this step (and skip Step 4.4 + item `# 7` in `voipInit`) if:** You do not want an IPv4 management address or LAN-trusted firewall rules exposed on `bdgpublic`. Because `bdgpublic` bridges both LAN Port 4 (`eth0.4.1015`) and the GPON WAN (`nas0_1`), adding `bdgpublic` to `xt_ifgroup` Group 1 places that carrier-facing bridge in the ONT firewall's LAN-trusted group (`fwLanToBox` and `0x1/0x1` rules for `80`/`443` and local services). Skipping leaves `bdgpublic` without an IPv4 address (`ifgroup 0`, dropping unsolicited IPv4 traffic to the ONT CPU); the ONT's management plane (`192.168.29.1`) remains active on `bdg2` (LAN Ports 1–3), so you can still access it anytime by plugging into **LAN Ports 1–3** (or with a second patch cable to a spare router port).
+- **Subnet note:** Do **not** use `192.168.29.0/24` (already used by `bdg2` on Ports 1–3). If your home LAN already uses `192.168.30.0/24`, substitute any unused RFC 1918 `/24` here and in Step 4.4.
+
+To enable in-band management over the WAN cable:
 
 ```sh
 # Assign in-band management IP
@@ -212,7 +218,7 @@ ifconfig bdgpublic 192.168.30.1 netmask 255.255.255.0
 # Join xt_ifgroup Group 1 (Bypasses the INPUT DROP firewall)
 LD_LIBRARY_PATH=/pfrm2.0/lib:/lib:/usr/lib /pfrm2.0/bin/ifgroup -j -d bdgpublic -G 1
 ```
-*Why:* The ONT's firewall has an `INPUT DROP` default policy. Enrolling `bdgpublic` in `xt_ifgroup` group 1 permits vendor HTTP/HTTPS (`80`/`443`); if you run a custom SSH server (`dropbear` on TCP `22`), also allow `22` on `fwInBypass` for `ifgroup 0x1/0x1` (`LD_LIBRARY_PATH=/pfrm2.0/lib:/lib:/usr/lib XTABLES_LIBDIR=/pfrm2.0/lib/iptables /pfrm2.0/bin/iptables -I fwInBypass -p tcp --dport 22 -m ifgroup --ifgroup-in 0x1/0x1 -j ACCEPT`). Without `ifgroup -G 1`, `192.168.30.1` will drop every packet.
+*Why:* The ONT's firewall has an `INPUT DROP` default policy, and newly created interfaces start in `ifgroup` `0`. Enrolling `bdgpublic` in `xt_ifgroup` Group 1 (`0x1/0x1`) permits vendor HTTP/HTTPS (`80`/`443`) and `fwLanToBox` management rules; if you run a custom SSH server (`dropbear` on TCP `22`), also allow `22` on `fwInBypass` for `ifgroup 0x1/0x1` (`LD_LIBRARY_PATH=/pfrm2.0/lib:/lib:/usr/lib XTABLES_LIBDIR=/pfrm2.0/lib/iptables /pfrm2.0/bin/iptables -I fwInBypass -p tcp --dport 22 -m ifgroup --ifgroup-in 0x1/0x1 -j ACCEPT`). Without `ifgroup -G 1`, `192.168.30.1` drops every packet.
 
 ---
 
