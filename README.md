@@ -202,8 +202,8 @@ echo 0 > /proc/sys/net/bridge/bridge-nf-call-ip6tables
 
 ---
 
-### Step 3.7: Configure In-Band Single-Cable Management
-You don't need a second cable plugged into LAN Ports 1–3 to manage the ONT. You can talk to it over the carrier cable:
+### Step 3.7: Configure In-Band Single-Cable Management (Optional)
+Skip Steps 3.7 and 4.4 if you prefer managing the ONT strictly over LAN Ports 1–3 (`192.168.29.1`). Otherwise, you don't need a second cable plugged into LAN Ports 1–3 to manage the ONT—you can talk to it over the carrier cable:
 
 ```sh
 # Assign in-band management IP
@@ -216,8 +216,8 @@ LD_LIBRARY_PATH=/pfrm2.0/lib:/lib:/usr/lib /pfrm2.0/bin/ifgroup -j -d bdgpublic 
 
 ---
 
-### Step 3.8: Neutralize Allot HomeSecure / CyberIoT
-Disarm the surveillance binary in memory, terminate any already-running agents, and persist the vendor disable flag:
+### Step 3.8: Neutralize Allot HomeSecure / CyberIoT (Optional, Recommended)
+Layer-2 bridging works without this step, but disabling the surveillance agent is strongly recommended. Disarm the surveillance binary in memory, terminate any already-running agents, and persist the vendor disable flag:
 
 ```sh
 # Kill any agents/downloaders already launched earlier in this boot
@@ -312,8 +312,8 @@ Jio binds IPv6 prefix delegation to the **ONT's DUID-LL** (Type 3: `00:03:00:01`
 
 ---
 
-### Step 4.4: In-Band ONT Management from LAN
-To access the ONT's status page (`192.168.30.1`) directly from your desktop or phone without changing cables:
+### Step 4.4: In-Band ONT Management from LAN (Optional)
+Only needed if you configured `192.168.30.1` on `bdgpublic` in Step 3.7. To access the ONT's status page (`192.168.30.1`) directly from your desktop or phone without changing cables:
 
 ```routeros
 # Add static IP on the WAN interface for the management subnet
@@ -328,8 +328,8 @@ Now, simply open `http://192.168.30.1` in your browser from any PC on your home 
 
 ---
 
-### Step 4.5: Immediate IPv6 Resolicit Script (State-Latched Event Hook)
-When the ONT boots up, IPv4 often binds before the optical GPON link transitions to O5 (Operation State). Under RFC 8415 rules, a DHCPv6 client that receives no reply on its initial Solicit applies exponential backoff: 1s, 2s, 4s, 8s... up to `MAX_SOL_TIMEOUT` (120s), adding a ~134-second delay before IPv6 binds.
+### Step 4.5: Immediate IPv6 Resolicit Script (Optional — State-Latched Event Hook)
+This is a latency optimization—without it, IPv6 still binds automatically after reboot, but takes longer. When the ONT boots up, IPv4 often binds before the optical GPON link transitions to O5 (Operation State). Under RFC 8415 rules, a DHCPv6 client that receives no reply on its initial Solicit applies exponential backoff: 1s, 2s, 4s, 8s... up to `MAX_SOL_TIMEOUT` (120s), adding a ~134-second delay before IPv6 binds.
 
 To eliminate this delay without running CPU-wasting periodic schedulers, add this event-driven lease script to the IPv4 DHCP client. It uses a global state latch (`:global jioV6Solicited`) to ensure it executes **strictly once per link-up** and never fires on regular DHCPv4 T1 renewal events:
 
@@ -392,7 +392,7 @@ log() { echo "[up $(cut -d. -f1 /proc/uptime)s] $*" >> "$LOG"; }
 
 log "voipInit started"
 
-# 1. Disarm Allot Spyware in RAM (pre-gate, idempotent mounts)
+# 1. (Optional, Recommended) Disarm Allot Spyware in RAM (pre-gate, idempotent mounts)
 rm -f /tmp/AllotEnable
 mount 2>/dev/null | grep -q " /pfrm2.0/etc/cyberInit " || \
     mount --bind /dev/null /pfrm2.0/etc/cyberInit 2>/dev/null
@@ -438,7 +438,7 @@ if [ -d /sys/class/net/nas0_1 ]; then
     # 6. Enable Bridged IPv6 Passthrough
     echo 0 > /proc/sys/net/bridge/bridge-nf-call-ip6tables
 
-    # 7. Configure In-Band Management Subnet
+    # 7. (Optional) Configure In-Band Management Subnet
     ifconfig bdgpublic 192.168.30.1 netmask 255.255.255.0
     /pfrm2.0/bin/ifgroup -j -d bdgpublic -G 1
     log "bridge configured on bdgpublic"
@@ -485,7 +485,7 @@ brctl showmacs bdgpublic
 # Verify optical receiver levels:
 cat /proc/pon_phy/DDMI_check_8472
 
-# Verify early hook log, Allot mounts, and ebtables DHCP isolation:
+# Verify early hook log, Allot mounts (if Step 3.8 enabled), and ebtables DHCP isolation:
 cat /tmp/earlyInit.log
 mount | grep -E 'cyber|HomeSecure'
 ebtables -t filter -L INPUT
@@ -509,7 +509,7 @@ ebtables -t filter -L INPUT
 # Test end-to-end ping over native IPv6:
 /ping 2606:4700:4700::1111 count=5
 
-# Test in-band ONT access over the carrier cable:
+# (Optional) Test in-band ONT access over the carrier cable (if Steps 3.7 & 4.4 were configured):
 /ping 192.168.30.1 count=3
 ```
 
