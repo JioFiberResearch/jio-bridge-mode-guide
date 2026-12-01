@@ -1,5 +1,12 @@
 # Demystifying True Layer-2 Bridge Mode on JioFiber ONTs (JCO4032) with MikroTik RouterOS v7
 
+> [!CAUTION]
+> **Disclaimer — Educational & Research Purposes Only:**
+> - **No Affiliation:** This independent guide is not affiliated with, authorized, or endorsed by Reliance Jio, Sercomm, EcoNet, MediaTek, or MikroTik. All trademarks and product names belong to their respective owners.
+> - **No Warranty & Limitation of Liability:** All documentation, scripts, and commands are provided **"as is"** without warranty of any kind (see [LICENSE](LICENSE)). The authors and contributors assume no liability for hardware damage ("bricking"), permanent device lockout, network downtime, data loss, or loss of ISP services (including ONT VoIP/landline).
+> - **Risk, Ownership & Compliance:** Modifying ISP-issued hardware may violate your ISP terms of service, EULA, or hardware warranty and carry financial liability for carrier-owned equipment. Proceed strictly at your own risk and only on hardware you own or are authorized to modify.
+> - **Scope:** Steps were verified on the **Sercomm JCO4032** ONT paired with **MikroTik RouterOS v7**; other ONT models, hardware revisions, or firmware builds may behave differently.
+
 ---
 
 If you have spent time in home-lab and FTTH networking discussions, you have seen the recurring consensus: **"True bridge mode on JioFiber is impossible."**
